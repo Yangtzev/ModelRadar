@@ -1,0 +1,10 @@
+/dist/
+*.exe
+*.dll
+*.pdb
+*.user
+.vs/
+[Bb]in/
+[Oo]bj/
+__pycache__/
+src/installer/AssemblyVersion-*.cs
