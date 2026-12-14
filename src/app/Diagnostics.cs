@@ -5,6 +5,8 @@ using System.Drawing.Imaging;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -35,6 +37,8 @@ namespace RadarTray
         private static void Checks(string path)
         {
             var data = new BenchmarkStore(path);
+            CheckBoardUpdates(path, data);
+            CheckGeminiPublication();
             var gpt = data.Load(Family.Gpt);
             var gemini = data.Load(Family.Gemini);
             Require(gpt.IsBundled && gemini.IsBundled && gpt.Models.Count > 4 && gemini.Models.Count >= 3, "bundled data");
@@ -70,7 +74,7 @@ namespace RadarTray
                 Require(new RadarSettings(path).Family == Family.Gpt, "mode change is persisted");
                 Require(Get<Button>(popup, "models").Text.Contains("4/"), "GPT opens with four visible models");
                 RequireCorner(popup, workArea);
-                RequireCompact(popup, Family.Gpt, 770, 380);
+                RequireCompact(popup, Family.Gpt, 800, 380);
                 SavePopup(popup, Path.Combine(path, "gpt.png"));
 
                 Call(popup, "OpenModels");
@@ -113,6 +117,59 @@ namespace RadarTray
                 PumpUntil(() => exited, "quit command exits the tray context");
             }
             Console.WriteLine("Integrated checks passed. " + path);
+        }
+
+        private static void CheckBoardUpdates(string path, BenchmarkStore store)
+        {
+            // A cached four-task result can have a newer download time than the
+            // five-task result from the same test day.
+            string cache = Path.Combine(path, "gpt.snapshot");
+            File.WriteAllText(cache, "RadarTray/1\n" + DateTime.UtcNow.ToString("o") +
+                "\n本轮完成于 2026-12-13 11:59（北京时间）\nGPT-6.3 Astra\tultra\t132\t5.50\t33.88\n");
+            Require(store.Load(Family.Gpt).IsBundled, "legacy summaries cannot masquerade as the published board");
+
+            // Split the script opening tag across two stream reads. A separate
+            // task panel contains an earlier total for exactly the same model.
+            string page = new string(' ', 8180) + @"<script type='application/json' id='home-overview-data'>
+                {""scores"":{""round_id"":""codex-five-test"",""author_test_interval"":{""completed_at"":""2026-12-13T04:39:50Z""},
+                    ""rows"":[{""model"":""gpt-6.3-astra"",""effort"":""ultra"",""score150"":142.35,""score_display"":""142.35""},
+                             {""model"":""gpt-6.3-astra"",""effort"":""persistent"",""score150"":138.93},
+                             {""model"":""gpt-5.6-luna"",""effort"":""xhigh"",""score150"":86.475,""score_display"":""86.47""}]},
+                 ""nailong"":{""published"":true}}</script>
+                <script type='application/json' data-mtr-payload>{""score150"":132}</script>";
+            BenchmarkSnapshot published;
+            using (var stream = new MemoryStream(Encoding.UTF8.GetBytes(page)))
+                published = BenchmarkStore.ReadGptPage(stream);
+            Require(published.TaskCount == 5 && published.Levels[0] == "persistent"
+                && published.Models[0].Cells["ultra"].DisplayScore == 142.35, "use the published main board");
+            var cached = BenchmarkStore.ReadSnapshot(Family.Gpt, BenchmarkStore.WriteSnapshot(published), false);
+            Require(cached.Models[1].Cells["xhigh"].DisplayScore == 86.47
+                && cached.Models[1].Mean == 86.475, "preserve published rounding and raw mean on disk");
+            var earlier = new BenchmarkSnapshot(Family.Gpt, published.RoundAtUtc.AddDays(-1), 5, DateTime.UtcNow,
+                published.Levels, published.Models, false);
+            Require(BenchmarkStore.IsOlder(earlier, published), "reject a fresh download of an older test round");
+            File.Delete(cache);
+        }
+
+        private static void CheckGeminiPublication()
+        {
+            var scores = Encoding.UTF8.GetBytes(@"{
+                ""schema"":1,""round"":{""id"":""test"",""completed_at"":""2026-12-13T04:15:08Z"",""score_max"":150},
+                ""tasks"":[{""id"":""a""},{""id"":""b""},{""id"":""c""},{""id"":""d""}],
+                ""models"":[{""name"":""Gemini Test"",""variants"":[{""id"":""test-high"",""effort"":""high"",""score"":150}]}]}");
+            string hash;
+            using (var sha = SHA256.Create()) hash = BitConverter.ToString(sha.ComputeHash(scores)).Replace("-", "");
+            var supplement = @"{""schema"":1,""parent"":""test"",""formal"":true,""fourScoreSha256"":""HASH"",
+                ""progress"":{""total"":1,""graded"":1},""rows"":[{""model"":""test"",""effort"":""high"",""total"":144.15}]}";
+            var published = BenchmarkStore.ParseGemini(scores, null, Encoding.UTF8.GetBytes(supplement.Replace("HASH", hash)));
+            Require(published.TaskCount == 5 && published.Models.Single().Cells["high"].Score == 144.15,
+                "a verified Gemini fifth task replaces the base score");
+            var pending = BenchmarkStore.ParseGemini(scores, null, Encoding.UTF8.GetBytes(supplement.Replace("true", "false")));
+            Require(pending.TaskCount == 4 && BenchmarkStore.IsOlder(pending, published),
+                "incomplete totals cannot overwrite a published five-task result");
+            try { BenchmarkStore.ParseGemini(scores, null, Encoding.UTF8.GetBytes(supplement)); }
+            catch (InvalidDataException) { return; }
+            throw new InvalidOperationException("Gemini accepted a mismatched score hash.");
         }
 
         private static void RequireCorner(RadarPopup popup, Rectangle workArea)

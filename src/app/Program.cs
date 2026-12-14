@@ -11,8 +11,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("模型智商雷达")]
 [assembly: AssemblyProduct("模型智商雷达")]
 [assembly: AssemblyDescription("Gemini 和 GPT 模型跑分托盘工具")]
-[assembly: AssemblyVersion("1.0.1.0")]
-[assembly: AssemblyFileVersion("1.0.1.0")]
+[assembly: AssemblyVersion("1.0.2.0")]
+[assembly: AssemblyFileVersion("1.0.2.0")]
 
 namespace RadarTray
 {
@@ -70,12 +70,12 @@ namespace RadarTray
             internal bool Loaded;
             internal bool Loading;
             internal bool Failed;
-            internal DateTime LastAttemptUtc;
+            internal long LastAttemptMs = -5000;
             internal BenchmarkSnapshot Snapshot;
         }
 
-        private static readonly TimeSpan RefreshInterval = TimeSpan.FromMinutes(30);
-        private static readonly TimeSpan RetryInterval = TimeSpan.FromMinutes(5);
+        private const int VisibleIntervalMs = 45000;
+        private const int HiddenIntervalMs = 30 * 60 * 1000;
         private readonly RadarSettings settings;
         private readonly BenchmarkStore store;
         private readonly FamilyView[] views = { new FamilyView(), new FamilyView() };
@@ -87,7 +87,7 @@ namespace RadarTray
         private readonly RegisteredWaitHandle showWait;
         private readonly RegisteredWaitHandle quitWait;
         private readonly Control dispatcher = new Control();
-        private readonly System.Windows.Forms.Timer refreshTimer = new System.Windows.Forms.Timer { Interval = 60000 };
+        private readonly System.Windows.Forms.Timer refreshTimer = new System.Windows.Forms.Timer { Interval = HiddenIntervalMs };
         private readonly System.Windows.Forms.Timer pointerTimer = new System.Windows.Forms.Timer { Interval = 85 };
 
         private RadarPopup popup;
@@ -244,11 +244,12 @@ namespace RadarTray
             Rectangle workArea = screen.WorkingArea;
             Rectangle anchor = lastIconBounds.IsEmpty
                 ? new Rectangle(workArea.Right - 25, workArea.Bottom, 18, 18) : lastIconBounds;
+            Refresh(settings.Family, false);
             Render();
             clickedOpen = clickedOpen || activate;
             popup.Present(anchor, workArea, activate);
             if (!popup.Pinned) pointerTimer.Start();
-            Refresh(settings.Family, false);
+            refreshTimer.Interval = VisibleIntervalMs;
         }
 
         private void DismissPopup()
@@ -259,6 +260,7 @@ namespace RadarTray
                 popup.Hide();
             }
             clickedOpen = false;
+            refreshTimer.Interval = HiddenIntervalMs;
             outsideSince = -1;
             hoverSince = -1;
             ignoreUntilLeave = lastIconBounds.Contains(Cursor.Position);
@@ -294,8 +296,8 @@ namespace RadarTray
             if (settings.Family == family) return;
             settings.Family = family;
             settingsFailed = !settings.Save();
-            Render();
             Refresh(family, false);
+            Render();
         }
 
         private void OpenSource()
@@ -330,18 +332,14 @@ namespace RadarTray
         private void Refresh(Family family, bool force)
         {
             var view = Load(family);
-            var now = DateTime.UtcNow;
             if (view.Loading) return;
-            if (!force)
-            {
-                if (now - view.LastAttemptUtc < RetryInterval) return;
-                if (view.Snapshot != null && !view.Snapshot.IsBundled && now - view.Snapshot.FetchedAtUtc < RefreshInterval) return;
-            }
-
-            view.LastAttemptUtc = now;
+            // Coalesce repeated tray and menu events only. A recently fetched disk
+            // snapshot should never suppress the first online check of a session.
+            if (!force && clock.ElapsedMilliseconds - view.LastAttemptMs < 5000) return;
+            view.LastAttemptMs = clock.ElapsedMilliseconds;
             view.Loading = true;
             if (settings.Family == family) Render();
-            store.RefreshAsync(family).ContinueWith(task =>
+            store.RefreshAsync(family, view.Snapshot).ContinueWith(task =>
             {
                 BenchmarkSnapshot snapshot = null;
                 try { snapshot = task.GetAwaiter().GetResult(); }

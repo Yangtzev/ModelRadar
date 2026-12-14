@@ -281,14 +281,14 @@ namespace RadarTray
 
         private string FooterText(string status, bool loading)
         {
-            if (loading) return "正在刷新数据…";
             if (snapshot == null) return String.IsNullOrWhiteSpace(status) ? "等待同步榜单" : status;
-            string updated = snapshot.IsBundled
-                ? "安装包内置快照"
-                : "同步于 " + snapshot.FetchedAtUtc.ToLocalTime().ToString("MM-dd HH:mm", CultureInfo.InvariantCulture);
-            if (!String.IsNullOrWhiteSpace(status)) updated = status + "  ·  " + updated;
-            if (!String.IsNullOrWhiteSpace(snapshot.Round)) updated += "  ·  " + snapshot.Round;
-            return updated;
+            string name = snapshot.TaskCount == 5 ? "五题榜" : snapshot.TaskCount == 4 ? "四题榜" : "榜单";
+            string round = name + " " + snapshot.RoundAtUtc.AddHours(8).ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+            string check = snapshot.IsBundled ? "内置快照" :
+                "上次核对 " + snapshot.FetchedAtUtc.AddHours(8).ToString("MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+            if (loading) check = snapshot.IsBundled ? "正在核对官网 · 内置快照" : "正在核对官网 · 暂显上次数据";
+            else if (!String.IsNullOrWhiteSpace(status)) check = status + " · " + check;
+            return round + "  ·  " + check + "（北京时间）";
         }
 
         private void ApplyLayout(bool resetScroll)
@@ -661,14 +661,14 @@ namespace RadarTray
             }
 
             public int ContentHeight { get { return popup.S(HeadingHeight) + rows.Count * popup.S(RowStep); } }
-            public int MinimumWidth { get { return popup.S(ModelWidth) + levels.Count * popup.S(87); } }
+            public int MinimumWidth { get { return popup.S(ModelWidth + levels.Count * 85); } }
 
             public void SetContent(IList<BenchmarkModel> models, IList<string> effort)
             {
                 rows = models;
                 levels = effort;
                 AccessibleDescription = String.Join("。", rows.Select(model => model.Name + "，均分 " + Number(model.Mean) + "，" +
-                    String.Join("，", levels.Where(model.Cells.ContainsKey).Select(level => level + " " + Number(model.Cells[level].Score)))));
+                    String.Join("，", levels.Where(model.Cells.ContainsKey).Select(level => level + " " + Number(model.Cells[level].DisplayScore)))));
                 Invalidate();
             }
 
@@ -721,15 +721,21 @@ namespace RadarTray
                 Color background = ScoreColor(cell.Score);
                 Color foreground = Luminance(background) < 0.183 ? Color.White : ScoreInk;
                 using (Brush fill = new SolidBrush(background)) RoundFill(graphics, fill, card, popup.S(7));
-                DrawText(graphics, Number(cell.Score), popup.UiFont(18, FontStyle.Bold, "Segoe UI"),
+                DrawText(graphics, Number(cell.DisplayScore), popup.UiFont(18, FontStyle.Bold, "Segoe UI"),
                     new Rectangle(card.Left, card.Top + popup.S(1), card.Width, popup.S(25)), foreground, true);
                 using (Pen rule = new Pen(Color.FromArgb(46, foreground)))
                     graphics.DrawLine(rule, card.Left + popup.S(7), card.Top + popup.S(26), card.Right - popup.S(7), card.Top + popup.S(26));
                 string cost = cell.CostUsd.HasValue ? "$" + Number(cell.CostUsd.Value) : "—";
                 string duration = cell.Minutes.HasValue ? Number(cell.Minutes.Value) + "m" : "—";
                 string details = cost + " · " + duration;
-                DrawText(graphics, details, popup.UiFont(10, FontStyle.Bold, "Segoe UI"),
-                    new Rectangle(card.Left + popup.S(2), card.Top + popup.S(28), card.Width - popup.S(4), popup.S(15)), foreground, true);
+                var bounds = new Rectangle(card.Left + popup.S(2), card.Top + popup.S(28), card.Width - popup.S(4), popup.S(15));
+                var detailFont = popup.UiFont(10, FontStyle.Bold, "Segoe UI");
+                if (TextRenderer.MeasureText(graphics, details, detailFont, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width > bounds.Width)
+                {
+                    details = cost + "·" + duration;
+                    detailFont = popup.UiFont(9, FontStyle.Bold, "Segoe UI");
+                }
+                DrawText(graphics, details, detailFont, bounds, foreground, true);
             }
 
             private void DrawMissing(Graphics graphics, Rectangle card)
